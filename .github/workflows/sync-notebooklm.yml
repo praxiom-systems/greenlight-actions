@@ -4,8 +4,9 @@
 # and uploads each as a separate source to a NotebookLM notebook.
 #
 # NotebookLM has NO public API — the `nlm` CLI uses internal browser-cookie
-# APIs.  For CI we restore the cookie file into the profile directory
-# that `nlm` expects (~/.notebooklm-mcp-cli/profiles/default/).
+# APIs.  For CI we import the cookie file with `nlm login --manual`, which
+# also detects and records the host the account is signed in on
+# (notebooklm.google.com or the rebranded notebook.google.com).
 #
 # Triggers:
 # - Push to main (automatic sync after every merge)
@@ -172,9 +173,24 @@ jobs:
             exit 1
           fi
 
-          mkdir -p ~/.notebooklm-mcp-cli/profiles/default
-          printf '%s' "$NLM_COOKIES_JSON" > ~/.notebooklm-mcp-cli/profiles/default/cookies.json
-          chmod 600 ~/.notebooklm-mcp-cli/profiles/default/cookies.json
+          # Import through the CLI rather than writing its profile files directly:
+          # `nlm login --manual` probes both notebooklm.google.com and the
+          # rebranded notebook.google.com and saves whichever host the
+          # account uses. Cookies alone fail on the rebranded host.
+          cookie_file="$RUNNER_TEMP/nlm-cookies.json"
+          (umask 077; printf '%s' "$NLM_COOKIES_JSON" > "$cookie_file")
+          import_rc=0
+          nlm login --manual --file "$cookie_file" --storage file < /dev/null || import_rc=$?
+          rm -f "$cookie_file"
+          if [ "$import_rc" -ne 0 ]; then
+            echo "::error::Could not import NLM_COOKIES_JSON — cookies have likely expired."
+            echo ""
+            echo " Refresh them on your local machine:"
+            echo "   nlm login"
+            echo "   gh secret set NLM_COOKIES_JSON < ~/.notebooklm-mcp-cli/profiles/default/cookies.json"
+            echo " (add --org <org> if the secret is set at organization level), then re-run this workflow."
+            exit 1
+          fi
 
       - name: Upload sources to NotebookLM
         env:
